@@ -1,0 +1,9 @@
+@page "/vnet-firewall"
+@page "/vnet-firewall/{Step}"
+
+<PageTitle>VNet Firewalls · RateMyAzureFirewall</PageTitle>
+<FirewallFlow Flow="FirewallFlowKind.VirtualNetwork" Step="@Step" />
+
+@code {
+    [Parameter] public string? Step { get; set; }
+}

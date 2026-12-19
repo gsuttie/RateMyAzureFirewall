@@ -1,0 +1,56 @@
+@inherits LayoutComponentBase
+@inject NavigationManager Nav
+@inject SessionState State
+@inject FirewallFlowService Flows
+@inject IJSRuntime JS
+
+<header class="topbar">
+    <div class="topbar-inner">
+        <a class="brand" href="/">
+            <Icon Name="firewall" Size="26" />
+            <span>Rate<b>My</b>AzureFirewall</span>
+        </a>
+        <nav class="flow-tabs">
+            <a class="flow-tab @(IsActive("vnet-firewall") ? "active" : "")" href="/vnet-firewall">
+                <Icon Name="vnet" Size="16" /> VNet Firewalls
+            </a>
+            <a class="flow-tab @(IsActive("hub-firewall") ? "active" : "")" href="/hub-firewall">
+                <Icon Name="hub" Size="16" /> Secured Hub Firewalls
+            </a>
+        </nav>
+        <div class="topbar-right">
+            @if (State.DemoMode)
+            {
+                <button class="pill pill-demo" title="Sample data is shown. Click to switch back to Azure." @onclick="LeaveDemo">Sample data</button>
+            }
+            <button class="icon-btn" title="Toggle light / dark" onclick="rmf.toggleTheme()">
+                <Icon Name="theme" Size="18" />
+            </button>
+        </div>
+    </div>
+</header>
+
+<main class="page">
+    @Body
+</main>
+
+<footer class="footer">
+    Read-only assessment: RateMyAzureFirewall never changes an Azure resource. Grades follow the same 100-point model as RateMyWAF (six weighted categories, hard caps), applied to Azure Firewall.
+</footer>
+
+<div id="blazor-error-ui" class="blazor-error">
+    Something went wrong on the server. <a href="" class="reload">Reload</a>
+    <a class="dismiss">✕</a>
+</div>
+
+@code {
+    private bool IsActive(string route) =>
+        Nav.ToBaseRelativePath(Nav.Uri).StartsWith(route, StringComparison.OrdinalIgnoreCase);
+
+    private async Task LeaveDemo()
+    {
+        Flows.ExitDemoMode();
+        try { await JS.InvokeVoidAsync("rmf.setItem", "rmf.demo", null); } catch { }
+        Nav.NavigateTo("/", forceLoad: false);
+    }
+}

@@ -1,0 +1,379 @@
+@inject FirewallFlowService Flows
+@inject IJSRuntime JS
+
+@if (Scan is null)
+{
+    <div class="card empty"><p>No scan yet. <a href="/@Flow.Route()">Choose a scope</a> first.</p></div>
+    return;
+}
+
+<div class="card">
+    <div class="card-head">
+        <h2 class="card-title">3 · Analyse the firewall logs</h2>
+        <span class="muted small">Needs firewall logs flowing to a Log Analytics workspace. Report only.</span>
+    </div>
+    <p class="muted small">
+        Pick a @Flow.Label() and its policies. You get what changed against the previous period, which denied flows look like
+        legitimate traffic versus real attacks (threat intelligence and IDPS hits included), and concrete recommendations such as scoped allow rules.
+    </p>
+
+    <div class="picker">
+        <label class="field grow">
+            <span class="field-label">@Flow.Label()</span>
+            <select class="select" value="@_targetId" @onchange="OnTargetChanged" disabled="@_running">
+                @foreach (var t in Targets)
+                {
+                    <option value="@t.Id">@t.Name (@t.Sku)</option>
+                }
+            </select>
+        </label>
+        <label class="field grow">
+            <span class="field-label">Log Analytics workspace</span>
+            <select class="select" value="@_workspaceId" @onchange="e => _workspaceId = e.Value?.ToString() ?? string.Empty" disabled="@(_running || _workspacesLoading)">
+                <option value="">@(_workspacesLoading ? "Loading workspaces…" : "Auto-detect (resource-centric query)")</option>
+                @if (DiagnosticWorkspaces.Count > 0)
+                {
+                    <optgroup label="Receives this firewall's logs">
+                        @foreach (var w in DiagnosticWorkspaces)
+                        {
+                            <option value="@w.Id">@w.Name (@Flows.SubscriptionName(w.SubscriptionId))</option>
+                        }
+                    </optgroup>
+                }
+                @foreach (var group in OtherWorkspaces.GroupBy(w => w.SubscriptionId).OrderBy(g => Flows.SubscriptionName(g.Key), StringComparer.OrdinalIgnoreCase))
+                {
+                    <optgroup label="@Flows.SubscriptionName(group.Key)">
+                        @foreach (var w in group.OrderBy(w => w.Name, StringComparer.OrdinalIgnoreCase))
+                        {
+                            <option value="@w.Id">@w.Name</option>
+                        }
+                    </optgroup>
+                }
+            </select>
+        </label>
+        <label class="field">
+            <span class="field-label">Time range</span>
+            <select class="select" @bind="_timeRange" disabled="@_running">
+                @foreach (var (key, label) in FirewallLogAnalysisService.TimeRanges)
+                {
+                    <option value="@key">@label</option>
+                }
+            </select>
+        </label>
+        <button class="btn btn-primary" @onclick="RunAsync" disabled="@_running">
+            @if (_running) { <span class="spinner sm light"></span> <span>Analysing…</span> }
+            else { <Icon Name="logs" Size="16" /> <span>Analyse logs</span> }
+        </button>
+    </div>
+
+    @if (Linked.Count == 0)
+    {
+        <div class="notice notice-info"><Icon Name="info" Size="16" /><span class="small">No Firewall Policy or classic rules drive this @Flow.Label(), so there is nothing to analyse.</span></div>
+    }
+    else
+    {
+        <div class="policy-picks">
+            <div class="policy-picks-head">
+                <span class="field-label">Policies</span>
+                <label class="check select-all" title="@(AllSelected ? "Unselect all policies" : "Select all policies")"><input type="checkbox" checked="@AllSelected" @onchange="ToggleAll" disabled="@_running" /> <span class="muted small">@(AllSelected ? "Unselect all" : "Select all")</span></label>
+            </div>
+            <div class="policy-picks-list">
+                @foreach (var p in Linked)
+                {
+                    <label class="check"><input type="checkbox" checked="@_selectedPolicies.Contains(p.Id)" @onchange="() => TogglePolicy(p.Id)" disabled="@_running" /> @p.Name <span class="muted small">· TI @p.EffectiveThreatIntelMode@(p.ChildPolicyIds.Count > 0 && p.AssociationIds.Count == 0 ? " · base" : "")</span></label>
+                }
+            </div>
+            @if (_selectedPolicies.Count == 0)
+            {
+                <span class="muted small">none ticked: every firewall event for this @Flow.Label() is analysed</span>
+            }
+        </div>
+    }
+
+    @if (_workspacesError is not null)
+    {
+        <div class="notice notice-warn"><Icon Name="warn" Size="16" /><span class="small">Workspaces could not be listed (@_workspacesError). Auto-detect still works if the credential can read the workspace.</span></div>
+    }
+    @{ var (logsOn, dests) = Logging(_targetId); }
+    @if (logsOn == true && TargetWorkspaceIds.Count > 1)
+    {
+        <div class="notice notice-info"><Icon Name="info" Size="16" /><span class="small">This @Flow.Label() sends its logs to <b>@TargetWorkspaceIds.Count workspaces</b>; the first one is selected. Pick another to compare.</span></div>
+    }
+    else if (logsOn == true && TargetWorkspaceIds.Count > 0 && DiagnosticWorkspaces.Count == 0 && !_workspacesLoading)
+    {
+        <div class="notice notice-warn"><Icon Name="warn" Size="16" /><span class="small">The firewall logs go to <b>@string.Join(", ", TargetWorkspaceIds.Select(Services.Azure.Json.LastSegment))</b>, which the current credential cannot see. Auto-detect will be used.</span></div>
+    }
+    @if (logsOn == false)
+    {
+        <div class="notice notice-warn"><Icon Name="warn" Size="16" /><span class="small">Firewall logging is <b>disabled</b> for this @Flow.Label() — there are no logs to analyse.</span></div>
+    }
+    else if (logsOn == true && !dests.Any(d => d.StartsWith("Log Analytics", StringComparison.OrdinalIgnoreCase)))
+    {
+        <div class="notice notice-warn"><Icon Name="warn" Size="16" /><span class="small">Firewall logs go to <b>@string.Join(" · ", dests)</b> but not to a Log Analytics workspace, so the query may return no data.</span></div>
+    }
+</div>
+
+@if (Result is { LogsQueryable: false })
+{
+    <div class="notice notice-error"><Icon Name="warn" Size="18" /><div><b>Logs could not be queried.</b><div class="small">@Result.QueryError</div></div></div>
+}
+else if (Result is not null)
+{
+    <div class="results-bar">
+        <span class="muted small"><b>@Result.TargetName</b> · @(Result.PolicyNames.Count == 0 ? "all policies" : string.Join(", ", Result.PolicyNames)) · @Result.TimeRangeLabel · @(string.IsNullOrEmpty(Result.WorkspaceName) ? "auto-detected workspace" : $"workspace {Result.WorkspaceName}") @if (Flows.State.DemoMode) { <span class="pill pill-demo sm">sample</span> }</span>
+        <span class="results-actions">
+            <button class="btn btn-ghost btn-sm" @onclick="() => _changesOpen = true"><Icon Name="refresh" Size="14" /> Changes vs previous period <span class="count">@Result.Changes.Count</span></button>
+            <button class="btn btn-ghost btn-sm" @onclick="() => _report.Open(false)"><Icon Name="doc" Size="14" /> Summary report</button>
+            <button class="btn btn-ghost btn-sm" @onclick="() => _report.Open(true)"><Icon Name="doc" Size="14" /> Detailed report</button>
+        </span>
+    </div>
+
+    @foreach (var w in Result.Warnings)
+    {
+        <div class="notice notice-warn"><Icon Name="warn" Size="16" /><span class="small">@w</span></div>
+    }
+
+    <div class="stat-tiles six">
+        <div class="stat"><span class="stat-num">@Result.TotalEvents.ToString("N0")</span><span class="stat-lbl">Firewall events</span></div>
+        <div class="stat"><span class="stat-num bad">@Result.DeniedCount.ToString("N0")</span><span class="stat-lbl">Denied</span></div>
+        <div class="stat"><span class="stat-num ok">@Result.AllowedCount.ToString("N0")</span><span class="stat-lbl">Allowed</span></div>
+        <div class="stat"><span class="stat-num warn">@Result.AlertedCount.ToString("N0")</span><span class="stat-lbl">Alerted (TI / IDPS)</span></div>
+        <div class="stat"><span class="stat-num info">@Result.TranslatedCount.ToString("N0")</span><span class="stat-lbl">DNAT</span></div>
+        <div class="stat"><span class="stat-num">@Result.DistinctRules</span><span class="stat-lbl">Rules triggered</span></div>
+    </div>
+
+    @if (Result.TotalEvents == 0)
+    {
+        <div class="card empty">
+            <p class="ok"><Icon Name="check" Size="16" /> No firewall events @(Result.PolicyNames.Count == 0 ? "for this " + Flow.Label() : "for the selected polic" + (Result.PolicyNames.Count == 1 ? "y" : "ies")) in the @Result.TimeRangeLabel.</p>
+            <p class="muted small">If you expected activity, widen the time range or try another workspace. Untick every policy to analyse all firewall events for this @Flow.Label().</p>
+        </div>
+    }
+    else
+    {
+        <h3 class="section-title">Alert assessment <span class="count">@Result.RuleActivities.Count</span></h3>
+        <div class="chips class-filter" role="group" aria-label="Filter by assessment">
+            <button type="button" class="chip chip-btn @(_classFilter is null ? "active" : "")" @onclick="() => SetClassFilter(null)">All <span class="count">@Result.RuleActivities.Count</span></button>
+            @foreach (var c in Classifications)
+            {
+                var n = Result.RuleActivities.Count(x => x.Classification == c);
+                <button type="button" class="chip chip-btn @ClassCss(c) @(_classFilter == c ? "active" : "")" @onclick="() => SetClassFilter(c)">@c <span class="count">@n</span></button>
+            }
+        </div>
+        @if (!FilteredActivities.Any())
+        {
+            <p class="muted small">No rules match the "@_classFilter" filter.</p>
+        }
+        @foreach (var a in FilteredActivities)
+        {
+            var cls = ClassCss(a.Classification);
+            <article class="card activity @cls">
+                <div class="activity-head">
+                    <button type="button" class="class-pill @cls" title="Show only @a.Classification" @onclick="() => SetClassFilter(a.Classification)">@a.Classification</button>
+                    <b>@a.RuleName</b>
+                    <span class="chip">@SourceLabel(a.Source)</span>
+                    @if (!string.IsNullOrEmpty(a.PolicyName)) { <span class="muted small">policy: @a.PolicyName</span> }
+                    <span class="ml-auto muted small">@a.Count.ToString("N0") events</span>
+                </div>
+                <p class="small">@a.Explanation</p>
+                <div class="samples">
+                    @if (a.SampleIps.Count > 0)
+                    {
+                        <div><span class="muted small">Sample sources</span><div class="mono small">@string.Join(", ", a.SampleIps)</div></div>
+                    }
+                    @if (a.SampleTargets.Count > 0)
+                    {
+                        <div><span class="muted small">Sample destinations</span>@foreach (var t in a.SampleTargets.Take(3)) { <div class="mono small trunc" title="@t">@t</div> }</div>
+                    }
+                    @if (!string.IsNullOrEmpty(a.SampleMessage))
+                    {
+                        <div><span class="muted small">Detail</span><div class="mono small trunc" title="@a.SampleMessage">@a.SampleMessage</div></div>
+                    }
+                </div>
+                @if (a.Recommendations.Count > 0)
+                {
+                    <ul class="recs small">
+                        @foreach (var r in a.Recommendations) { <li><Icon Name="bolt" Size="12" /> @r</li> }
+                    </ul>
+                }
+                <div class="activity-foot">
+                    <button class="btn btn-ghost btn-sm" @onclick="() => OpenFix(a)"><Icon Name="terminal" Size="14" /> Fix script</button>
+                </div>
+            </article>
+        }
+    }
+}
+
+<div class="actions end">
+    <a class="btn btn-ghost" href="/@Flow.Route()/grades"><Icon Name="back" Size="16" /> Back to grades</a>
+</div>
+
+<Modal Visible="_changesOpen" Title="@($"Changes vs the previous {Result?.TimeRangeLabel.Replace("last ", "")}")" OnClose="() => _changesOpen = false">
+    @if (Result is null || Result.Changes.Count == 0)
+    {
+        <p class="muted">No significant changes — the same rules triggered at similar volumes in both periods.</p>
+    }
+    else
+    {
+        <ul class="changes">
+            @foreach (var c in Result.Changes)
+            {
+                <li><span class="change @ChangeCss(c.ChangeType)">@c.ChangeType</span> <b>@c.RuleName</b> <span class="small">— @c.Description</span></li>
+            }
+        </ul>
+    }
+</Modal>
+
+<FixScriptModal @ref="_fix" Flow="Flow" />
+<ReportModal @ref="_report" Flow="Flow" />
+
+@code {
+    [Parameter] public FirewallFlowKind Flow { get; set; }
+
+    private ReportModal _report = default!;
+    private FixScriptModal _fix = default!;
+    private string _targetId = "";
+    private string _timeRange = "24h";
+    private string _workspaceId = "";
+    private readonly HashSet<string> _selectedPolicies = new(StringComparer.OrdinalIgnoreCase);
+    private bool _running;
+    private bool _changesOpen;
+    private bool _workspacesLoading;
+    private string? _workspacesError;
+    private List<LogWorkspaceInfo> _workspaces = [];
+
+    /// <summary>ARM IDs of the workspaces the selected firewall's diagnostic settings send the logs to.</summary>
+    private List<string> TargetWorkspaceIds =>
+        Scan?.Firewalls.FirstOrDefault(f => f.Id.Equals(_targetId, StringComparison.OrdinalIgnoreCase))?.LogWorkspaceIds ?? [];
+
+    private List<LogWorkspaceInfo> DiagnosticWorkspaces =>
+        TargetWorkspaceIds.Select(id => _workspaces.FirstOrDefault(w => w.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+            .Where(w => w is not null).Select(w => w!).ToList();
+
+    private IEnumerable<LogWorkspaceInfo> OtherWorkspaces =>
+        _workspaces.Where(w => !TargetWorkspaceIds.Contains(w.Id, StringComparer.OrdinalIgnoreCase));
+
+    private LogWorkspaceInfo? SelectedWorkspace =>
+        _workspaces.FirstOrDefault(w => w.Id.Equals(_workspaceId, StringComparison.OrdinalIgnoreCase));
+
+    private FlowState State => Flows.State.For(Flow);
+    private FirewallScanResult? Scan => State.Scan;
+    private FirewallLogAnalysis? Result => State.LogAnalysis;
+
+    private List<(string Id, string Name, string Sku)> Targets => Scan is null ? [] :
+        Scan.Firewalls.Where(f => f.HasPolicy).Select(f => (f.Id, f.Name, f.TierLabel))
+            .OrderBy(t => t.Item2, StringComparer.OrdinalIgnoreCase).ToList();
+
+    private List<FirewallPolicyInfo> Linked => Scan is null || string.IsNullOrEmpty(_targetId) ? [] : FirewallFlowService.LinkedPolicies(Scan, _targetId);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var initial = Targets.FirstOrDefault(t => t.Id.Equals(Result?.TargetId, StringComparison.OrdinalIgnoreCase));
+        if (initial.Id is null) initial = Targets.FirstOrDefault();
+        if (initial.Id is not null) SelectTarget(initial.Id);
+        if (Result is not null) _timeRange = Result.TimeRangeKey;
+        await LoadWorkspacesAsync();
+    }
+
+    private async Task LoadWorkspacesAsync()
+    {
+        _workspacesLoading = true;
+        _workspacesError = null;
+        try
+        {
+            _workspaces = await Flows.GetWorkspacesAsync(Flows.TenantOf(Flow, _targetId));
+        }
+        catch (Exception ex)
+        {
+            _workspaces = [];
+            _workspacesError = ex.Message;
+        }
+        finally
+        {
+            _workspacesLoading = false;
+        }
+        DefaultWorkspace();
+    }
+
+    private void OnTargetChanged(ChangeEventArgs e) => SelectTarget(e.Value?.ToString() ?? "");
+
+    private void SelectTarget(string id)
+    {
+        _targetId = id;
+        _selectedPolicies.Clear();
+        foreach (var p in Linked) _selectedPolicies.Add(p.Id);
+        DefaultWorkspace();
+    }
+
+    /// <summary>Pre-select the workspace the diagnostic settings point at; fall back to auto-detect.</summary>
+    private void DefaultWorkspace() => _workspaceId = DiagnosticWorkspaces.FirstOrDefault()?.Id ?? "";
+
+    private void TogglePolicy(string id) { if (!_selectedPolicies.Remove(id)) _selectedPolicies.Add(id); }
+
+    private bool AllSelected => Linked.Count > 0 && Linked.All(p => _selectedPolicies.Contains(p.Id));
+
+    private void ToggleAll()
+    {
+        if (AllSelected) { _selectedPolicies.Clear(); return; }
+        foreach (var p in Linked) _selectedPolicies.Add(p.Id);
+    }
+
+    private (bool? On, List<string> Dests) Logging(string id)
+    {
+        var fw = Scan?.Firewalls.FirstOrDefault(f => f.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
+        return fw is not null ? (fw.FirewallLogsEnabled, fw.LogDestinations) : (null, []);
+    }
+
+    private async Task RunAsync()
+    {
+        var target = Targets.FirstOrDefault(t => t.Id.Equals(_targetId, StringComparison.OrdinalIgnoreCase));
+        if (target.Id is null) return;
+        _running = true;
+        StateHasChanged();
+        try
+        {
+            var policies = Linked.Where(p => _selectedPolicies.Contains(p.Id)).ToList();
+            await Flows.AnalyzeLogsAsync(Flow, target.Id, target.Name, policies, _timeRange, SelectedWorkspace);
+        }
+        catch (Exception ex)
+        {
+            State.LogAnalysis = new FirewallLogAnalysis { Flow = Flow, TargetId = target.Id, TargetName = target.Name, LogsQueryable = false, QueryError = ex.Message };
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    private void OpenFix(FirewallRuleActivity a) => _fix.Open(a);
+
+    private static readonly string[] Classifications = ["Likely real attack", "Needs review", "Possible false positive"];
+    private string? _classFilter;
+
+    private IEnumerable<FirewallRuleActivity> FilteredActivities =>
+        Result is null ? [] : Result.RuleActivities.Where(a => _classFilter is null || a.Classification == _classFilter);
+
+    /// <summary>Clicking the active filter (or a card's pill while it is already selected) clears it.</summary>
+    private void SetClassFilter(string? classification) => _classFilter = _classFilter == classification ? null : classification;
+
+    private static string SourceLabel(string source) => source switch
+    {
+        "ThreatIntel" => "threat intelligence",
+        "IDPS" => "IDPS",
+        "NAT" => "DNAT rule",
+        "Application" => "application rule",
+        _ => "network rule"
+    };
+
+    private static string ClassCss(string classification) => classification switch
+    {
+        "Likely real attack" => "attack",
+        "Possible false positive" => "fp",
+        _ => "review"
+    };
+
+    private static string ChangeCss(string type) => type.ToLowerInvariant() switch
+    {
+        "new" => "new", "now denying" => "blocking", "now allowing" => "logonly", "stopped" => "stopped", "increased" => "increased", _ => "decreased"
+    };
+}

@@ -1,0 +1,122 @@
+@* Full detail for one Firewall Policy: settings, rule collection groups with their rules, associations. *@
+<div class="policy-detail">
+    <div class="detail-grid">
+        <div>
+            <h4>Settings</h4>
+            <dl class="kv">
+                <dt>Tier</dt><dd>@Policy.TierLabel@(Policy.IsLegacyClassic ? " (classic rules, no policy)" : "")</dd>
+                <dt>Threat intelligence</dt><dd>@TiText @if (Policy.InheritsFromBase) { <span class="muted">(inherited from the base policy)</span> }</dd>
+                @if (Policy.ThreatIntelAllowlistCount > 0) { <dt>Threat-intel allow list</dt><dd>@Policy.ThreatIntelAllowlistCount entr@(Policy.ThreatIntelAllowlistCount == 1 ? "y" : "ies")</dd> }
+                <dt>IDPS</dt><dd>@IdpsText @if (Policy.IdpsOn && Policy.IdpsBypassCount + Policy.IdpsSignatureOverrideCount > 0) { <span class="muted">· @Policy.IdpsBypassCount bypass rule(s), @Policy.IdpsSignatureOverrideCount signature override(s)</span> }</dd>
+                <dt>TLS inspection</dt><dd>@(!Policy.IsPremium || Policy.IsLegacyClassic ? "Not available on this tier" : Policy.TlsInspectionEnabled ? $"Configured ({Policy.TlsCertificateName})" : "Not configured")</dd>
+                <dt>DNS proxy</dt><dd>@(Policy.DnsProxyEnabled ? "Enabled" : "Disabled")@if (Policy.DnsServers.Count > 0) { <span class="muted"> · custom DNS: @string.Join(", ", Policy.DnsServers)</span> }</dd>
+                @if (Policy.SqlRedirect) { <dt>SQL redirect</dt><dd>Enabled</dd> }
+                @if (Policy.ExplicitProxy) { <dt>Explicit proxy</dt><dd>Enabled</dd> }
+                @if (Policy.BasePolicyId is not null) { <dt>Base policy</dt><dd class="mono">@Services.Azure.Json.LastSegment(Policy.BasePolicyId)</dd> }
+                @if (Policy.ChildPolicyIds.Count > 0) { <dt>Child policies</dt><dd>@string.Join(", ", Policy.ChildPolicyIds.Select(Services.Azure.Json.LastSegment))</dd> }
+                <dt>Resource group</dt><dd>@Policy.ResourceGroup</dd>
+                @if (!string.IsNullOrEmpty(Policy.ProvisioningState)) { <dt>Provisioning</dt><dd>@Policy.ProvisioningState</dd> }
+            </dl>
+        </div>
+        <div>
+            <h4>Protects</h4>
+            @if (Policy.Associations.Count == 0)
+            {
+                <p class="muted small">@(Policy.ChildPolicyIds.Count > 0 ? "Base policy — applied through its child policies, not attached to a firewall directly." : "This policy is not attached to any Azure Firewall.")</p>
+            }
+            else
+            {
+                <ul class="policy-chips">
+                    @foreach (var a in Policy.Associations.DistinctBy(a => a.Display))
+                    {
+                        <li><span class="chip" title="@a.Id"><Icon Name="link" Size="12" /> @a.Display</span></li>
+                    }
+                </ul>
+            }
+
+            <h4 class="mt">Rule collection groups</h4>
+            @if (!Policy.RuleCollectionGroupsLoaded)
+            {
+                <p class="muted small">Rule collection groups could not be read.</p>
+            }
+            else if (!Policy.EffectiveRuleCollectionGroups.Any())
+            {
+                <p class="muted small">No rule collection groups — every flow is denied.</p>
+            }
+            else
+            {
+                <ul class="rulesets">
+                    @foreach (var g in Policy.EffectiveRuleCollectionGroups.OrderBy(g => g.Priority))
+                    {
+                        <li>
+                            <b>@g.Name</b> <span class="muted small">· priority @g.Priority · @g.Summary</span>
+                            @if (g.Inherited) { <span class="chip">inherited</span> }
+                            @if (g.HasRisk) { <span class="warn small"> · @(g.PermissiveRuleCount + g.WildcardFqdnRuleCount + g.ExposedManagementPortCount) risky rule(s)</span> }
+                            <ul class="small muted">
+                                @foreach (var c in g.Collections.OrderBy(c => c.Priority)) { <li>@c.Name (@c.Action, priority @c.Priority, @c.Rules.Count rule@(c.Rules.Count == 1 ? "" : "s"))</li> }
+                            </ul>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
+
+    <h4 class="mt">Rules <span class="count">@Rules.Count</span></h4>
+    @if (Rules.Count == 0)
+    {
+        <p class="muted small">No rules defined.</p>
+    }
+    else
+    {
+        <div class="table-wrap">
+            <table class="table inner">
+                <thead><tr><th>Group</th><th>Collection</th><th>Rule</th><th>Type</th><th>Action</th><th>Definition</th></tr></thead>
+                <tbody>
+                    @foreach (var (g, r) in Rules.Take(_showAll ? Rules.Count : 25))
+                    {
+                        <tr>
+                            <td class="small">@g.Name@if (g.Inherited) { <span class="muted"> (inherited)</span> }</td>
+                            <td class="small">@r.Collection</td>
+                            <td><b>@r.Name</b>@foreach (var f in r.Flags) { <div><span class="badge warn">@f</span></div> }</td>
+                            <td><span class="badge">@r.TypeLabel</span></td>
+                            <td><span class="badge @ActionClass(r.Action)">@(string.IsNullOrEmpty(r.Action) ? "—" : r.Action)</span></td>
+                            <td><div class="mono small">@r.Text</div></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (Rules.Count > 25)
+        {
+            <button class="link small" @onclick="() => _showAll = !_showAll">@(_showAll ? "Show the first 25 rules" : $"Show all {Rules.Count} rules")</button>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public FirewallPolicyInfo Policy { get; set; } = default!;
+
+    private bool _showAll;
+
+    private List<(RuleCollectionGroupInfo Group, FirewallRuleInfo Rule)> Rules =>
+        Policy.EffectiveRuleCollectionGroups.OrderBy(g => g.Priority)
+            .SelectMany(g => g.Collections.OrderBy(c => c.Priority).SelectMany(c => c.Rules.Select(r => (g, r))))
+            .ToList();
+
+    private string TiText => Policy.ThreatIntelDenies ? "Alert and deny — known-malicious traffic is blocked"
+        : Policy.ThreatIntelOff ? "Off — the malicious IP/domain feed is ignored"
+        : "Alert only — known-malicious traffic is logged, not blocked";
+
+    private string IdpsText => Policy.IdpsDenies ? "Alert and deny — signature matches are blocked"
+        : Policy.IdpsAlerts ? "Alert only — signature matches are logged, not blocked"
+        : Policy.IsPremium && !Policy.IsLegacyClassic ? "Off" : "Not available on this tier";
+
+    private static string ActionClass(string action) => action.ToLowerInvariant() switch
+    {
+        "deny" => "bad",
+        "allow" => "ok",
+        "dnat" => "info",
+        _ => ""
+    };
+}

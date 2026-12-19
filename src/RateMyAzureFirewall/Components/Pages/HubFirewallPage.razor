@@ -1,0 +1,9 @@
+@page "/hub-firewall"
+@page "/hub-firewall/{Step}"
+
+<PageTitle>Secured Hub Firewalls · RateMyAzureFirewall</PageTitle>
+<FirewallFlow Flow="FirewallFlowKind.SecuredHub" Step="@Step" />
+
+@code {
+    [Parameter] public string? Step { get; set; }
+}

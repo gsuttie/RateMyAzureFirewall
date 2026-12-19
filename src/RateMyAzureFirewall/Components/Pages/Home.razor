@@ -1,0 +1,78 @@
+@page "/"
+@inject FirewallFlowService Flows
+@inject NavigationManager Nav
+@inject IJSRuntime JS
+
+<PageTitle>RateMyAzureFirewall</PageTitle>
+
+<section class="hero">
+    <h1>How good is your Azure Firewall?</h1>
+    <p class="lead">
+        RateMyAzureFirewall finds every Azure Firewall in your tenant, grades each one from
+        <b>A</b> to <b>F</b> using a 100-point model weighted the way Microsoft's best practices are, and tells you
+        exactly which change lifts the grade. Read-only, three steps, one deployment model at a time.
+    </p>
+</section>
+
+<section class="flow-cards">
+    <a class="flow-card" href="/vnet-firewall">
+        <div class="flow-card-icon"><Icon Name="vnet" Size="30" /></div>
+        <h2>VNet Firewalls</h2>
+        <p>Azure Firewalls deployed in a hub virtual network (AzureFirewallSubnet). Rated on the Firewall Policy or classic rules that drive them, threat intelligence, IDPS, logging and rule hygiene.</p>
+        <span class="btn btn-primary">Rate VNet Firewalls <Icon Name="arrow" Size="16" /></span>
+    </a>
+    <a class="flow-card" href="/hub-firewall">
+        <div class="flow-card-icon"><Icon Name="hub" Size="30" /></div>
+        <h2>Secured Hub Firewalls</h2>
+        <p>Azure Firewalls inside Virtual WAN secured hubs, managed through Firewall Manager. Base-policy inheritance is resolved so the effective rules, threat intelligence and IDPS settings are what gets rated.</p>
+        <span class="btn btn-primary">Rate Hub Firewalls <Icon Name="arrow" Size="16" /></span>
+    </a>
+</section>
+
+<section class="card">
+    <h2 class="card-title">How the grade is built</h2>
+    <p class="muted">100 points across six categories, mapped to a letter. Hard caps stop a good score hiding a critical gap.</p>
+    <div class="weights">
+        <div class="weight"><span class="weight-pts">30</span><span class="weight-name">Policy &amp; rule coverage</span><span class="weight-desc">Policy attached 15 · application (FQDN) rules 10 · network rules 5</span></div>
+        <div class="weight"><span class="weight-pts">20</span><span class="weight-name">Threat intelligence</span><span class="weight-desc">Deny 20 · Alert only 10 · Off 0</span></div>
+        <div class="weight"><span class="weight-pts">20</span><span class="weight-name">IDPS &amp; TLS inspection</span><span class="weight-desc">Premium tier 5 · IDPS in Deny 10 · TLS inspection 5</span></div>
+        <div class="weight"><span class="weight-pts">15</span><span class="weight-name">Logging &amp; monitoring</span><span class="weight-desc">Firewall logs on 10 · flowing to Log Analytics 5</span></div>
+        <div class="weight"><span class="weight-pts">10</span><span class="weight-name">Rule hygiene</span><span class="weight-desc">Deductions for any/any rules, wildcard FQDNs and exposed RDP/SSH</span></div>
+        <div class="weight"><span class="weight-pts">5</span><span class="weight-name">Hardening extras</span><span class="weight-desc">DNS proxy 2 · availability zones 1 · web categories / URL filtering 2</span></div>
+    </div>
+    <div class="legend-grid">
+        @foreach (var (g, label, desc) in FirewallRatingService.Legend)
+        {
+            <div class="legend-row" style="background:@(FirewallRatingService.ColorForGrade(g))1A;">
+                <GradeBadge Grade="@g" Small="true" />
+                <div><b style="color:@FirewallRatingService.ColorForGrade(g);">@label</b> <span class="muted">· @Band(g)</span><div class="small">@desc</div></div>
+            </div>
+        }
+    </div>
+    <p class="small muted caps">
+        <b>Caps:</b> no policy or rules → F · empty policy → at most D · threat intelligence off → at most D · threat intelligence alert-only → at most C ·
+        no IDPS → at most B · firewall logging off → at most B.
+    </p>
+</section>
+
+<section class="card demo-strip">
+    <div>
+        <h2 class="card-title">No Azure access right now?</h2>
+        <p class="muted">Explore both flows with a realistic sample estate. Nothing is sent to Azure.</p>
+    </div>
+    <button class="btn btn-ghost" @onclick="TryDemo"><Icon Name="spark" Size="16" /> Try with sample data</button>
+</section>
+
+@code {
+    private static string Band(string grade) => grade switch
+    {
+        "A" => "90–100", "B" => "75–89", "C" => "60–74", "D" => "45–59", "E" => "30–44", _ => "0–29"
+    };
+
+    private async Task TryDemo()
+    {
+        Flows.EnterDemoMode();
+        try { await JS.InvokeVoidAsync("rmf.setItem", "rmf.demo", "1"); } catch { }
+        Nav.NavigateTo("/vnet-firewall");
+    }
+}
